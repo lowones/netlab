@@ -1,0 +1,196 @@
+---
+- name: Install Docker and Containerlab
+  hosts: netlab
+  become: true
+
+  vars:
+    frr_daemons: |
+      bgpd=yes
+      ospfd=yes
+      ospf6d=no
+      ripd=no
+      ripngd=no
+      isisd=no
+      pimd=no
+      ldpd=no
+      nhrpd=no
+      eigrpd=no
+      babeld=no
+      sharpd=no
+      pbrd=no
+      bfdd=no
+      fabricd=no
+      vrrpd=no
+    frr_conf_r1: |
+      hostname r1
+      no ipv6 forwarding
+      !
+      interface lo
+       ip address 10.0.0.1/32
+      interface eth1
+       ip ospf network point-to-point
+       ip address 10.1.12.1/24
+      interface eth2
+       ip ospf network point-to-point
+       ip address 10.1.13.1/24
+      !
+      router ospf
+       ospf router-id 10.0.0.1
+       network 10.0.0.1/32 area 0
+       network 10.1.12.0/24 area 0
+       network 10.1.13.0/24 area 0
+      !
+      line vty
+    frr_conf_r2: |
+      hostname r2
+      no ipv6 forwarding
+      !
+      interface lo
+       ip address 10.0.0.2/32
+      interface eth1
+       ip ospf network point-to-point
+       ip address 10.1.12.2/24
+      interface eth2
+       ip ospf network point-to-point
+       ip address 10.1.23.2/24
+      !
+      router ospf
+       ospf router-id 10.0.0.2
+       network 10.0.0.2/32 area 0
+       network 10.1.12.0/24 area 0
+       network 10.1.23.0/24 area 0
+      !
+      line vty
+    frr_conf_r3: |
+      hostname r3
+      no ipv6 forwarding
+      !
+      interface lo
+       ip address 10.0.0.3/32
+      interface eth1
+       ip ospf network point-to-point
+       ip address 10.1.23.3/24
+      interface eth2
+       ip ospf network point-to-point
+       ip address 10.1.13.3/24
+      !
+      router ospf
+       ospf router-id 10.0.0.3
+       network 10.0.0.3/32 area 0
+       network 10.1.23.0/24 area 0
+       network 10.1.13.0/24 area 0
+      !
+      line vty
+
+  tasks:
+    - name: Install prerequisites
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - gnupg
+          - iproute2
+          - bridge-utils
+        state: present
+        update_cache: true
+
+    - name: Create apt keyring dir
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+
+    - name: Add Docker GPG key
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: '0644'
+        force: false
+
+    - name: Add Docker apt repository
+      ansible.builtin.apt_repository:
+        repo: "deb [arch={{ ansible_architecture | replace('x86_64','amd64') }} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+        filename: docker
+        state: present
+
+    - name: Install Docker engine
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+        update_cache: true
+
+    - name: Ensure docker service is running
+      ansible.builtin.systemd:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Add ubuntu user to docker group
+      ansible.builtin.user:
+        name: ubuntu
+        groups: docker
+        append: true
+
+    - name: Install containerlab
+      ansible.builtin.shell: |
+        bash -c "$(curl -sL https://get.containerlab.dev)"
+      args:
+        creates: /usr/bin/containerlab
+
+    - name: Get containerlab version
+      ansible.builtin.command: containerlab version
+      register: clab_version
+      changed_when: false
+
+    - name: Show containerlab version
+      ansible.builtin.debug:
+        var: clab_version.stdout_lines
+
+    - name: Create containerlab project directory
+      ansible.builtin.file:
+        path: "{{ containerlab_dir }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: '0755'
+
+    - name: Copy topology files
+      ansible.builtin.copy:
+        src: topologies/
+        dest: "{{ containerlab_dir }}/topologies/"
+        owner: ubuntu
+        group: ubuntu
+        mode: '0644'
+        directory_mode: '0755'
+
+    - name: Create per-node config directories
+      ansible.builtin.file:
+        path: "{{ containerlab_dir }}/topologies/configs/{{ item }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: '0755'
+      loop:
+        - r1
+        - r2
+        - r3
+
+    - name: Render FRR configs
+      ansible.builtin.copy:
+        dest: "{{ containerlab_dir }}/topologies/configs/{{ item.node }}/{{ item.file }}"
+        content: "{{ item.content }}"
+        owner: ubuntu
+        group: ubuntu
+        mode: '0644'
+      loop:
+        - { node: r1, file: daemons,  content: "{{ frr_daemons }}" }
+        - { node: r1, file: frr.conf, content: "{{ frr_conf_r1 }}" }
+        - { node: r2, file: daemons,  content: "{{ frr_daemons }}" }
+        - { node: r2, file: frr.conf, content: "{{ frr_conf_r2 }}" }
+        - { node: r3, file: daemons,  content: "{{ frr_daemons }}" }
+        - { node: r3, file: frr.conf, content: "{{ frr_conf_r3 }}" }
